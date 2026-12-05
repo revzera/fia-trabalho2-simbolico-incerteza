@@ -1,0 +1,11 @@
+numpy>=2.0
+pandas>=2.2
+openpyxl>=3.1
+scikit-learn>=1.5
+matplotlib>=3.9
+scikit-fuzzy>=0.5
+pgmpy>=1.0
+networkx>=3.3
+jupyter
+nbconvert
+scipy>=1.13

@@ -1,0 +1,484 @@
+\documentclass[12pt]{article}
+
+\usepackage{sbc-template}
+\usepackage{graphicx,url}
+\usepackage[brazil]{babel}
+\usepackage{iftex}
+\ifXeTeX
+  % XeTeX (Tectonic): o pacote times do modelo SBC não vale aqui; usa a
+  % TeX Gyre Termes (clone da Times).
+  \usepackage{fontspec}
+  \setmainfont{texgyretermes}[Extension=.otf, UprightFont=*-regular,
+    BoldFont=*-bold, ItalicFont=*-italic, BoldItalicFont=*-bolditalic]
+\else
+  % pdfLaTeX (Overleaf): times do próprio sbc-template
+  \usepackage[T1]{fontenc}
+  \usepackage[utf8]{inputenc}
+\fi
+\usepackage{amsmath,amssymb}
+\usepackage{booktabs}
+\usepackage{tabularx}
+\usepackage{tikz}
+\usetikzlibrary{positioning,arrows.meta,calc}
+\usepackage{xcolor}
+\usepackage[hidelinks]{hyperref}
+
+\graphicspath{{../figuras/}}
+\sloppy
+\setlength{\emergencystretch}{3em}
+\renewcommand{\topfraction}{0.85}\renewcommand{\textfraction}{0.1}\renewcommand{\floatpagefraction}{0.75}
+\newcommand{\pct}[1]{#1\%}
+
+\title{Do Simbólico à Incerteza: previsão do abandono escolar\\no ensino médio público brasileiro}
+
+\author{Paulo Ricardo Lima de Souza\inst{1}}
+
+\address{Instituto de Computação -- Universidade Federal do Amazonas (UFAM)\\
+  Manaus -- AM -- Brasil
+  \email{ricardo.lima@icomp.ufam.edu.br}\\[6pt]
+  \footnotesize 2º Trabalho de Fundamentos de Inteligência Artificial -- Domínio P2 (Educação)\\
+  \footnotesize Prof. Edjard Mota -- 2026/02}
+
+\begin{document}
+
+\maketitle
+
+\begin{abstract}
+This paper runs the full pipeline of the course (decision tree, linear learning, probability, Naive Bayes
+with EM, Bayesian network and fuzzy logic) on \textbf{real official data} from 19,906 Brazilian public high
+schools (INEP and IBGE, 2023--2024). The practical question is: \emph{at the start of the school year, can one
+predict whether a school will end the year with a high dropout rate (above 5\%)?} With the default 0.5 threshold, all classifiers reach
+79\% to 81\% accuracy, against 74.9\% for a model that always answers ``low''. Since the positive class is a
+minority, I also report F1 and a simple baseline, ``repeat last year''. The pipeline ends in a fuzzy system
+that combines the probabilities of the Bayesian network and of Naive Bayes with EM into an \emph{intervention
+priority}, with rules a manager can read. In F1 it ties the simple baseline (0.590 vs.\ 0.589), but it splits
+schools into bands whose actual rates of high dropout are 12\%, 41\% and 66\%, a gradation that a yes/no
+threshold cannot offer.
+\end{abstract}
+
+\begin{resumo}
+Este trabalho percorre o pipeline completo da disciplina (árvore de decisão, aprendizado linear, probabilidade,
+Naive Bayes com EM, rede bayesiana e lógica fuzzy) sobre \textbf{dados oficiais reais} de 19.906 escolas
+públicas de ensino médio (INEP e IBGE, 2023--2024). A pergunta prática é: \emph{no início do ano letivo, dá para
+prever se uma escola terá abandono alto (acima de 5\%) ao final do ano?} Com o limiar padrão de 0,5, todos os classificadores ficam entre
+79\% e 81\% de acurácia, contra 74,9\% de um modelo que sempre responde ``baixo''. Como a classe positiva é
+minoritária, uso também o F1 e uma referência simples, ``repetir o ano anterior''. O pipeline termina num sistema
+fuzzy que combina as probabilidades da rede bayesiana e do Naive Bayes com EM numa \emph{prioridade de
+intervenção}, com regras legíveis por um gestor. Em F1 ele empata com a referência simples (0,590 contra
+0,589), mas separa as escolas em faixas com taxas reais de abandono alto de 12\%, 41\% e 66\%, uma graduação
+que o corte sim/não não oferece.
+\end{resumo}
+
+
+\section{Dados e pergunta}
+
+\textbf{Fontes} \cite{inep2024,ibge2023} (acesso em 04/12/2026): INEP, Indicadores Educacionais por escola de 2024 (taxas de rendimento,
+distorção idade-série, adequação da formação docente, alunos por turma, horas-aula) e taxas de rendimento de 2023;
+INEP, Microdados do Censo Escolar 2024; IBGE/SIDRA, PIB dos Municípios 2023 (tabela 5938) e população do Censo
+2022 (tabela 4709). O script \texttt{baixar\_dados.py} refaz o download, e \texttt{preparar\_dados.py} monta a base.
+
+\textbf{Recorte.} Escolas \emph{públicas} com ensino médio e pelo menos 30 matrículas: 19.906 escolas. As
+privadas foram excluídas porque nelas o abandono é quase nulo (mediana 0\%) e a pergunta é de política pública.
+As escolas muito pequenas foram excluídas porque nelas uma única desistência muda a taxa em vários pontos.
+
+\textbf{Alvo.} \emph{Abandono alto} = taxa de abandono no ensino médio em 2024 acima de 5\%. Esse corte fica
+próximo do quartil superior das escolas estaduais (Q3 = 5,1\%) e tem leitura direta: mais de 1 em cada 20 alunos
+abandonou. Resultado: 25,1\% das escolas são positivas.
+
+\textbf{Previsão honesta.} Todo atributo é conhecido \emph{antes} do desfecho: a própria rede de ensino já
+conhece o abandono de 2023 no início de 2024, pois é ela que o informa ao Censo Escolar (etapa Situação do
+Aluno); a matrícula do Censo é coletada em maio, e o PIB é de anos anteriores. Toda métrica é medida em
+\textbf{validação cruzada estratificada 5-fold}, com os mesmos folds e semente 42 em todas as etapas.
+
+\section{Etapa 1 --- Árvore de decisão}
+
+\textbf{O que foi feito.} Implementei \textsc{Learn-Decision-Tree} (ID3) do zero \cite{russell2020} (\texttt{arvore.py}) com
+6 atributos categóricos: abandono em 2023 (alto/baixo), distorção idade-série (baixa $\le$15\%, média, alta
+$>$30\%), turno noturno (nenhum, até 25\%, mais de 25\% das matrículas), tempo integral, oferta de EJA e região.
+
+\textbf{Cálculo dos 3 primeiros níveis.} Na raiz,
+$H = -(0{,}2509\log_2 0{,}2509 + 0{,}7491\log_2 0{,}7491) = 0{,}8127$ bits. Para \textit{abandono\_ant}:
+o ramo ``alto'' tem 5.340 escolas, 3.041 positivas ($H=0{,}986$), e o ramo ``baixo'' tem 14.566 escolas,
+1.953 positivas ($H=0{,}569$). O ganho é
+$0{,}8127 - (0{,}268\cdot 0{,}986 + 0{,}732\cdot 0{,}569) = 0{,}132$, o maior entre os atributos
+(Tab.~\ref{tab:ganho}). Nos dois ramos, o 2º nível escolhe a distorção (ganhos de 0,054 e 0,049). No 3º nível
+entra a região em 5 dos 6 nós; no nó (histórico baixo, distorção média) entra o turno noturno (ganho de 0,012).
+
+\begin{table}[!htb]
+\centering
+\small
+\caption{Ganho de informação na raiz (bits).}\label{tab:ganho}
+\begin{tabular}{lc}
+\toprule
+Atributo & Ganho \\
+\midrule
+abandono em 2023 & \textbf{0,132} \\
+distorção idade-série & 0,090 \\
+turno noturno & 0,036 \\
+oferta de EJA & 0,021 \\
+tempo integral & 0,018 \\
+região & 0,010 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\textbf{Resultados.} Sem poda, a árvore tem profundidade 6, 295 folhas e 81,3\% de acurácia no treino, abaixo da
+faixa de 85--92\% do gabarito. A razão é estrutural: só existem 360 combinações dos 6 atributos, e cada uma reúne
+dezenas de escolas com resultados diferentes, então a árvore não consegue decorar exemplos. No teste, a acurácia
+estabiliza em 80,7\% (Tab.~\ref{tab:class}) a partir da profundidade 4, que escolhi. A implementação do
+\texttt{scikit-learn} (entropia, mesmos folds) chega a 80,5\%. A Fig.~\ref{fig:prof} mostra também o F1: ele
+\emph{cai} da profundidade 1 para a 3. Cada nível a mais cria folhas mistas em que a classe majoritária é
+``baixo'', e a árvore passa a apontar menos escolas críticas.
+
+\begin{figure}[!htb]
+\centering
+\includegraphics[width=0.38\textwidth]{e1_profundidade.png}
+\caption{Árvore ID3 do zero: acurácia e F1 no teste (5-fold) por profundidade máxima.}\label{fig:prof}
+\end{figure}
+
+\textbf{Monotonicidade.} A consequência lógica clássica é monotônica: se $KB\models\alpha$, então
+$KB\cup\{\beta\}\models\alpha$. O aprendizado não é. Treinando a árvore só com as escolas do Sul, a regra
+``SE histórico alto E distorção média ENTÃO baixo'' (283/581 = 49\% de positivas) é válida. Ao acrescentar as escolas
+do Sudeste, a mesma condição passa a concluir \textbf{alto} (866/1.466 = 59\%): exemplos novos retiraram uma
+conclusão sem que nenhum fato antigo fosse apagado. Num caso extremo, a regra mais confiável (``histórico baixo
+E distorção baixa $\Rightarrow$ não alto'', 94\% de acerto) escrita em LPO como
+$\forall e\,(\mathit{AntBaixo}(e)\land\mathit{DistBaixa}(e)\Rightarrow\lnot\mathit{Alto}(e))$ é refutada por
+\emph{qualquer} uma das 425 escolas que a contradizem, e a base fica inconsistente. A folha da árvore sabe que a
+regra vale ``em geral'', mas a resposta booleana joga essa informação fora. É essa limitação que motiva as etapas
+seguintes.
+
+\section{Etapa 2 --- Aprendizado linear}
+
+\textbf{Regressão.} O alvo contínuo é a taxa de abandono de 2024 (\%). A regressão univariada pela fórmula
+fechada, com o abandono de 2023 como atributo, dá $\hat y = 1{,}59 + 0{,}51x$ e $R^2 = 0{,}32$ no teste. A
+inclinação de 0,51 é \textbf{regressão à média}: metade da taxa alta de um ano é ruído e não se repete. Por isso
+``copiar o ano anterior'' tem $R^2 = 0{,}02$ (Fig.~\ref{fig:e2}). A regressão multivariada (10 atributos
+padronizados) por \textbf{gradiente descendente do zero} converge em 973 iterações, chega a $R^2 = 0{,}392$ e
+reproduz os coeficientes do \texttt{LinearRegression}.
+
+\begin{figure}[!htb]
+\centering
+\includegraphics[width=0.36\textwidth]{e2_simples.png}
+\caption{Abandono 2024 $\times$ 2023: a reta ajustada (vermelho) tem inclinação 0,51, longe da
+diagonal ``repetir o ano anterior''.}\label{fig:e2}
+\end{figure}
+
+O $R^2$ fica abaixo do gabarito (0,55--0,65 na simples e 0,70--0,80 na multivariada), e isso é um resultado, não um defeito. Nas escolas menores (1º
+quartil de matrículas) o $R^2$ da univariada cai para 0,23, e em nenhum quartil de porte passa de 0,41. Boa parte do abandono
+depende de fatores ausentes dos dados públicos por escola, como a renda das famílias, o trabalho dos jovens e a
+gestão de cada escola.
+
+\textbf{Ridge (L2).} A curva de coeficientes $\times\ \lambda$ (Fig.~\ref{fig:ridge}) mostra o encolhimento esperado.
+O $\lambda$ ótimo ($\approx 100$) não melhora o $R^2$: com 20 mil exemplos e 10 atributos não há sobreajuste.
+O ganho é de \emph{interpretação}. Horas-aula e \% de tempo integral têm correlação de 0,92, e sem
+regularização o tempo integral recebe coeficiente \emph{positivo}, um artefato da colinearidade. A partir de
+$\lambda\approx10^4$, o Ridge divide o peso e os dois coeficientes ficam negativos, ao custo de 4 pontos de $R^2$.
+
+\begin{figure}[!htb]
+\centering
+\includegraphics[width=0.56\textwidth]{e2_ridge.png}
+\caption{Ridge por gradiente descendente: coeficientes padronizados (esq.) e $R^2$ de teste (dir.) em função de $\lambda$.}\label{fig:ridge}
+\end{figure}
+
+\textbf{Logística.} A regressão logística do zero (sigmoide + gradiente da log-verossimilhança) acerta 81,0\%,
+dentro da faixa de 78--85\% do gabarito e igual ao \texttt{scikit-learn}. Como a saída é uma probabilidade, o
+limiar pode refletir o custo dos erros: com 0,25 em vez de 0,5, o recall sobe de 0,42 para 0,73 e o F1 de
+0,52 para 0,62.
+
+\section{Etapa 3 --- Probabilidade}
+
+Com $A$ = abandono alto em 2024, $E$ = abandono alto em 2023 e $D$ = distorção alta, a distribuição conjunta de
+$(E, A)$ tem 4 eventos atômicos que somam 1 (Tab.~\ref{tab:conj}). Verifiquei os axiomas e a
+inclusão--exclusão.
+
+\begin{table}[!htb]
+\centering
+\small
+\caption{Distribuição conjunta $P(E, A)$ (19.906 escolas).}\label{tab:conj}
+\begin{tabular}{lccc}
+\toprule
+ & $A$ = alto & $A$ = baixo & $P(E)$ \\
+\midrule
+$E$ = alto & 0,1528 & 0,1155 & 0,2683 \\
+$E$ = baixo & 0,0981 & 0,6336 & 0,7317 \\
+\midrule
+$P(A)$ & 0,2509 & 0,7491 & 1 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+Condicionais: $P(A\mid E) = 0{,}570$ e $P(A\mid\lnot E) = 0{,}134$. A regra da cadeia
+$P(D,E,A) = P(D)\,P(E\mid D)\,P(A\mid D,E)$ reproduz as 8 frequências conjuntas.
+
+\textbf{Bayes: causal $\times$ diagnóstico.} Olhando para trás, a secretaria sabe que
+$P(E\mid A) = 0{,}609$ das escolas críticas já tinham histórico alto. Esse é o sentido \emph{causal}: dado o
+estado, com que frequência aparece o ``sintoma''. A pergunta útil é a \emph{diagnóstica}:
+$P(A\mid E) = P(E\mid A)P(A)/P(E) = 0{,}609\cdot0{,}251/0{,}268 = 0{,}570$. Acrescentando a distorção, a
+crença sobe para 0,726, ou cai para 0,103 se as duas evidências forem favoráveis.
+
+\textbf{Independência condicional.} O Naive Bayes supõe $E\perp D\mid A$. Conhecer $A$ reduz a informação
+mútua entre $E$ e $D$ de 0,033 para 0,008 bits, mas o resíduo é significativo (qui-quadrado com
+$p<10^{-10}$ nas duas classes). A suposição é violada: os dois atributos refletem uma condição de fundo da escola.
+
+\textbf{Por que a LPO não diz ``57\% de chance''.} Em LPO, $\forall e\,\mathit{Ant}(e)\Rightarrow\mathit{Alto}(e)$
+é simplesmente falsa (43\% de exceções), e os quantificadores só falam de ``todos'' ou de ``algum''. Um predicado
+$\mathit{Chance}(e, 0{,}57)$ seria só um símbolo, sem regras para combinar evidências. A probabilidade fornece
+essas regras (soma, produto, Bayes).
+
+\section{Etapa 4 --- MLE, MAP, Naive Bayes e EM}
+
+\textbf{MLE $\times$ MAP.} Para $\theta$ = P(abandono alto) no Brasil, $\hat\theta_{MLE} = 4994/19906 = 0{,}2509$,
+e o prior Beta(2,2) não muda nada. A diferença aparece em \textbf{municípios}, já que 79\% deles têm até 3 escolas
+públicas de ensino médio. Estimando $\theta$ de cada município com os dados de 2023 e medindo o erro ao prever
+2024, o MAP vence com poucos dados, e um prior centrado na taxa nacional vence ainda mais (Tab.~\ref{tab:map}).
+
+\begin{table}[!htb]
+\centering
+\small
+\caption{Erro quadrático médio por município.}\label{tab:map}
+\begin{tabular}{lcccc}
+\toprule
+Escolas & Mun. & MLE & Beta(2,2) & Beta(2,4) \\
+\midrule
+1 & 2.888 & 0,262 & 0,198 & \textbf{0,180} \\
+2--3 & 1.498 & 0,113 & 0,096 & \textbf{0,084} \\
+4--10 & 866 & 0,046 & 0,043 & \textbf{0,035} \\
+11+ & 297 & 0,019 & 0,018 & \textbf{0,015} \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\textbf{Naive Bayes do zero}, com suavização de Laplace (o mesmo MAP, para variáveis com mais valores): na versão
+categórica, com os atributos da Etapa 1, acerta 79,3\% (F1 0,573); na gaussiana, com os atributos numéricos,
+79,2\%. Os dois coincidem exatamente com o \texttt{scikit-learn}.
+
+\textbf{EM com variável oculta.} Para relaxar a independência violada na Etapa 3, suponho $K$ perfis ocultos
+$Z$ dentro de cada classe:
+$P(x\mid A) = \sum_z P(z\mid A)\prod_i\mathcal N(x_i;\mu_{A,z,i},\sigma^2_{A,z,i})$. O EM (\texttt{em.py},
+Listing~3 do enunciado, \cite{dempster1977}) converge em 19--21 iterações com log-verossimilhança monotonicamente crescente
+(Fig.~\ref{fig:em}). Nas duas classes, os dois perfis encontrados coincidem com escolas de \emph{tempo integral} (44--77\% das
+matrículas integrais, 6,5--8 h/dia) e \emph{regulares} (1\%, cerca de 5 h/dia). Era um agrupamento
+esperado, porque horas-aula e \% de integral são atributos de entrada e têm dois picos claros: o EM não
+recebeu essa divisão, mas a encontrou nos dados.
+
+\begin{figure}[!htb]
+\centering
+\begin{minipage}[b]{0.48\textwidth}\centering
+\includegraphics[width=\textwidth]{e4_loglik.png}
+\caption{Log-verossimilhança do EM por iteração.}\label{fig:em}
+\end{minipage}\hfill
+\begin{minipage}[b]{0.44\textwidth}\centering
+\includegraphics[width=0.92\textwidth]{e5_dag.png}
+\caption{Rede bayesiana (6 nós binários, 12 arestas).}\label{fig:dag}
+\end{minipage}
+\end{figure}
+
+\textbf{NB puro $\times$ NB + EM.} O EM melhora muito o \emph{modelo dos dados} (log-verossimilhança no
+teste de $-12{,}95$ para $-10{,}72$ por escola), mas a classificação quase não muda: 79,2\% $\to$ 79,6\%. O
+gabarito previa 80--86\%. A explicação é que o perfil oculto existe nas duas classes em proporções parecidas
+(41/59 e 43/57), então melhora $P(x\mid\text{alto})$ e $P(x\mid\text{baixo})$ quase igualmente, e a decisão só
+depende da razão entre elas. \emph{Um modelo melhor dos dados não é necessariamente um classificador melhor.}
+
+\section{Etapa 5 --- Rede bayesiana}
+
+\textbf{DAG} (Fig.~\ref{fig:dag}). Os nós vêm das etapas anteriores: $E$ e $D$ são os dois primeiros níveis da
+árvore, e $Z$ (perfil de jornada: ampliada ou regular) é a \emph{variável oculta inferida por EM}, ajustada sem o
+alvo em todas as escolas. Ela agrupa as 5.758 escolas de tempo integral e mais 2.083 de jornada parcialmente
+ampliada. As arestas seguem tempo e causa: jornada ampliada ocupa os turnos do dia ($Z\to N$); a EJA é noturna
+(97\% das escolas com EJA têm noturno, $J\to N$); o noturno concentra alunos mais velhos e defasados
+($N\to D$), e EJA e jornada também se ligam direto à distorção ($J,Z\to D$); distorção, perfil e noturno já afetavam o abandono de 2023 ($D,Z,N\to E$) e afetam o de 2024, junto
+com o histórico ($D,E,Z,N\to A$).
+
+\textbf{Parâmetros.} CPTs por contagem com Laplace: $1+1+4+8+8+16 = 38$ parâmetros, contra $2^6-1 = 63$ da
+conjunta, uma economia de 25 (40\%). A economia é menor que no exemplo do enunciado porque $A$ tem 4 pais e
+$D$ tem 3, e juntos usam 24 parâmetros. É o preço de não supor independências que os dados não sustentam.
+
+\textbf{Inferência.} A \textsc{Enumeration-Ask} do zero (\texttt{rede.py}) dá resultados idênticos ao
+\texttt{Variable\allowbreak Elimination} do \texttt{pgmpy} (diferença $<10^{-10}$) em 6 consultas. Exemplos: escola sem
+evidência, 0,251; escola \emph{nova}, sem histórico, com noturno e distorção alta, 0,533 (a rede soma sobre $E$);
+histórico alto, distorção alta, noturno e jornada regular, 0,755. Ao contrário da árvore, a rede responde com
+evidência incompleta.
+
+\textbf{d-separação} (moralização do grafo ancestral, conferida com o \texttt{pgmpy}):
+(i) $J\perp E\mid\{D,N,Z\}$: nos dados, a informação mútua cai de 0,0105 para 0,0028 bits;
+(ii) $J\perp A\mid\{D,E,N,Z\}$: de 0,0207 para 0,0033 bits. As duas valem aproximadamente. A 1ª versão da
+rede supunha também $D\perp\{J,Z\}\mid N$, mas o resíduo (0,0067 e 0,0048 bits) superava a aresta mais fraca
+mantida ($Z\to A$, 0,0017), e por isso acrescentei $J\to D$ e $Z\to D$.
+
+\textbf{Colisor.} Em $J\to N\leftarrow Z$, EJA e jornada são independentes ($I = 0{,}0007$ bits), mas
+observar o noturno \emph{abre o caminho} ($I = 0{,}0022$, 3 vezes maior). Na rede,
+$P(Z{=}\text{ampl.}) = 0{,}394$; dado $N{=}$sim, cai para 0,349; dado $N{=}$sim e $J{=}$não, para 0,299
+(dados: 0,308). Sem EJA, o noturno ``precisa de outra explicação'', e a jornada regular fica mais provável:
+é o efeito de \emph{explaining away}. Como classificador, a rede acerta 79,6\% (F1 0,572) e é \textbf{bem calibrada}:
+quando ela diz 0,75, a taxa real é 0,74.
+
+\section{Etapa 6 --- Sistema fuzzy e integração}
+
+O sistema Mamdani \cite{zadeh1965,hullermeier2011} (\texttt{scikit-fuzzy}) recebe duas entradas, ambas probabilidades calculadas fora da amostra:
+\texttt{risco\_rede} (Etapa 5) e \texttt{risco\_em} (Etapa 4). Cada uma tem os termos baixo, médio e alto em
+triângulos [0; 0; 0,35], [0,15; 0,40; 0,65] e [0,45; 1; 1], ancorados na taxa nacional (0,25) e no meio da
+escala (0,5) (Fig.~\ref{fig:mf}). A saída é a \texttt{prioridade} (0--100: baixa, média, alta). As
+sobreposições são largas de propósito: entre 0,45 e 0,65 a escola é parcialmente ``média'' e parcialmente
+``alta'', justamente a região em que o corte rígido decide de forma arbitrária. As 5 regras usam E, OU e NÃO:
+
+\begin{figure}[!htb]
+\centering
+\includegraphics[width=0.48\textwidth]{e6_pertinencia.png}
+\caption{Funções de pertinência triangulares das entradas (esq.) e da saída (dir.).}\label{fig:mf}
+\end{figure}
+
+\begin{itemize}\setlength\itemsep{0pt}\small
+\item R1: SE rede é alto E em NÃO é baixo ENTÃO alta
+\item R2: SE rede é médio E em é alto ENTÃO alta
+\item R3: SE rede é médio E em é médio ENTÃO média
+\item R4: SE (rede alto E em baixo) OU (rede baixo E em alto) ENTÃO média
+\item R5: SE (rede baixo E em NÃO alto) OU (rede médio E em baixo) ENTÃO baixa
+\end{itemize}
+
+Uma implementação manual (mínimo, máximo, $1-\mu$, centroide) confere o \texttt{scikit-fuzzy}: para
+(0,53; 0,62), as regras disparam com R1 = 0,145, R2 = 0,309 e R3 = 0,120, e a prioridade é 69,8 (manual) contra
+69,5 (biblioteca).
+
+\begin{figure}[!htb]
+\centering
+\begin{minipage}[b]{0.55\textwidth}\centering\makeatletter\def\@captype{table}\makeatother
+\small
+\caption{Classificação (5-fold). O limiar 0,25 é a proporção da classe, fixado a priori.}\label{tab:class}
+\begin{tabular}{lcc}
+\toprule
+Modelo & Acurácia & F1 \\
+\midrule
+Sempre ``baixo'' & 0,749 & 0 \\
+Repetir o ano anterior & 0,786 & 0,589 \\
+Árvore ID3, prof. 4 (E1) & 0,807 & 0,572 \\
+Logística, limiar 0,5 (E2) & 0,810 & 0,524 \\
+Logística, limiar 0,25 (E2) & 0,777 & 0,622 \\
+NB categórico (E4) & 0,793 & 0,573 \\
+NB + EM, K=2 (E4) & 0,796 & 0,541 \\
+Rede bayesiana (E5) & 0,796 & 0,572 \\
+Fuzzy: prioridade $\ge$ 50 (E6) & 0,799 & 0,590 \\
+\bottomrule
+\end{tabular}
+\end{minipage}\hfill
+\begin{minipage}[b]{0.42\textwidth}\centering
+\includegraphics[width=0.85\textwidth]{e6_superficie.png}
+\caption{Superfície de decisão. A fronteira de prioridade 50 (preto) se curva conforme a segunda
+opinião; o corte rígido é a reta tracejada.}\label{fig:sup}
+\end{minipage}
+\end{figure}
+
+\textbf{Fuzzy $\times$ corte rígido.} Como classificador, o fuzzy empata em F1 com a referência ``repetir o ano
+anterior'' (0,590 contra 0,589, com desvio de cerca de 0,01 entre folds) e fica abaixo da logística com limiar
+0,25 (Tab.~\ref{tab:class}). Seu ganho não é de acerto, é a \textbf{saída graduada}: nas faixas de prioridade
+baixa ($<$33), média e alta ($>$67), a taxa real de abandono alto é 11,5\%, 41,0\% e 66,3\%. A faixa média é o
+grupo de ``acompanhar'', que o corte rígido obrigaria a um sim ou não. A graduação também protege contra
+\textbf{ruído}: nas 3.033 escolas com risco da rede entre 0,4 e 0,6, um ruído de $\pm$0,03 muda 23\% das
+decisões do corte em 0,5. Essa vantagem, porém, é de qualquer saída graduada, não do fuzzy em si: a própria
+probabilidade da rede se move 2,4 pontos (em 100), o mesmo que a prioridade fuzzy, e a decisão ``prioridade
+$\ge$ 50'' também muda 14\% perto da sua fronteira. O que o fuzzy acrescenta é combinar duas opiniões em
+regras que um gestor lê e pode editar (Fig.~\ref{fig:sup}).
+
+
+\textbf{Limitação.} Para escolher só as 500 escolas \emph{mais} críticas, a probabilidade da rede ordena melhor
+(74\% de acerto no topo, contra 57\% do fuzzy). O centroide comprime a saída perto de 83,3, e o NB+EM é
+\emph{confiante demais}: quando diz 0,98, a taxa real é 0,69, e pela regra R2 essas escolas sobem ao topo. Uma
+melhoria seria calibrar o NB+EM ou dar à rede o voto principal nas regras.
+
+\textbf{Interpretabilidade.} As regras são legíveis para um gestor (``se os dois indicadores de risco são altos,
+a prioridade é alta'') e ajustáveis sem retreinar nada: um gestor cauteloso pode trocar R4 para ``alta''. A
+explicação de \emph{por que} o risco é alto vem das camadas anteriores: as regras da árvore e as CPTs da rede.
+
+\section{O pipeline integrado}
+
+A Fig.~\ref{fig:pipe} resume o fluxo. As setas tracejadas são \emph{reutilizações concretas}: a árvore escolhe
+os nós $E$ e $D$ da rede; o EM fornece o nó oculto $Z$; as probabilidades da Etapa 4 e da Etapa 5 são as
+entradas do fuzzy.
+
+\begin{figure}[!t]
+\centering
+\scalebox{0.85}{\begin{tikzpicture}[
+  bx/.style={draw,rounded corners=2pt,font=\small,minimum width=6cm,minimum height=0.45cm,align=center,fill=blue!5},
+  ar/.style={-{Latex[length=2mm]}},
+  da/.style={-{Latex[length=2mm]},dashed,orange!80!black},
+  node distance=0.22cm]
+\node[bx,fill=gray!10] (d0) {Dados oficiais: INEP 2023--24 + IBGE};
+\node[bx,below=of d0] (e1) {E1: Árvore (ID3)};
+\node[bx,below=of e1] (e2) {E2: Regressão + Logística};
+\node[bx,below=of e2] (e3) {E3: Probabilidade};
+\node[bx,below=of e3] (e4) {E4: Naive Bayes + EM};
+\node[bx,below=of e4] (e5) {E5: Rede bayesiana};
+\node[bx,below=0.55cm of e5] (e6) {E6: Sistema fuzzy};
+\node[bx,below=of e6,fill=orange!15] (fim) {Prioridade de intervenção (0--100)};
+\foreach \a/\b in {d0/e1,e1/e2,e2/e3,e3/e4,e4/e5,e6/fim} \draw[ar] (\a) -- (\b);
+\draw[ar] (e5) -- node[right,font=\scriptsize]{risco\_rede $=P(A\mid Z,J,N,D,E)$} (e6);
+\draw[da] ($(e1.east)$) -- ++(3.7,0) |- node[pos=0.25,right,font=\scriptsize,align=left]{nós $E$, $D$\\(topo da árvore)} ($(e5.east)+(0,0.12)$);
+\draw[da] ($(e4.east)$) -- ++(0.9,0) |- node[pos=0.25,right,font=\scriptsize]{nó $Z$ (EM)} ($(e5.east)+(0,-0.12)$);
+\draw[da] (e4.west) -- ++(-0.9,0) |- node[pos=0.25,left,font=\scriptsize,align=right]{risco\_em\\$=P(A\mid x)$} (e6.west);
+\end{tikzpicture}}
+\caption{Diagrama de integração (tracejado = reutilização entre etapas).}\label{fig:pipe}
+\end{figure}
+
+\section{Conclusões}
+
+\textbf{(1)} Com dados reais, todos os modelos batem num teto parecido (79--81\% com limiar 0,5). A informação que falta,
+provavelmente a situação de cada aluno, não está nos indicadores públicos por escola. Por isso vários números ficaram abaixo
+do gabarito, e preferi explicar a diferença a escolher cortes que a escondessem.
+\textbf{(2)} Acurácia engana com classes desbalanceadas: ``sempre baixo'' acerta 75\%, e a referência
+``repetir o ano anterior'' empata em F1 com a árvore e com o fuzzy.
+\textbf{(3)} O caminho do simbólico à incerteza aparece nos próprios resultados. A árvore descarta o ``49\%''
+de uma folha; a probabilidade guarda esse valor; a rede o combina com evidência incompleta; o fuzzy o transforma
+numa prioridade graduada, com regras legíveis.
+\textbf{(4)} Os componentes conversam entre si: o agrupamento encontrado pelo EM coincide com o perfil ``tempo
+integral'', que virou nó da rede, e a calibração ruim do Naive Bayes explica uma limitação do fuzzy.
+
+Os passos para reproduzir tudo estão no \texttt{README.md} do repositório.
+
+\bibliographystyle{sbc}
+\bibliography{referencias}
+
+\appendix
+\section{Uso de assistente de IA}
+
+Segui a recomendação do enunciado de usar chatbot com responsabilidade e documentar os prompts. Usei o
+assistente Claude (Anthropic) para gerar e depurar código, sugerir alternativas de modelagem e redigir uma
+primeira versão do texto. As decisões de escopo e de método foram minhas. Usei o assistente também para
+questionar o próprio trabalho: vários prompts abaixo pedem verificações, e alguns mudaram o resultado (o 13
+acrescentou duas arestas à rede bayesiana; o 16 levou a rever as alegações sobre o sistema fuzzy). Toda
+implementação feita do zero foi conferida contra a biblioteca de referência (\texttt{scikit-learn},
+\texttt{pgmpy} e \texttt{scikit-fuzzy}), e revisei os resultados e o texto antes da entrega. Prompts
+principais, resumidos:
+
+\noindent\textbf{Escopo e formato}
+\begin{enumerate}\setlength\itemsep{0pt}\small
+\item ``Dado este enunciado, me ajude a entender o trabalho: algumas partes não ficaram claras para mim. Vou
+desenvolvê-lo individualmente; faça as perguntas necessárias para definir o escopo.''
+\item ``Domínio P2 (Educação), com a escola de ensino médio como unidade e o Brasil todo como recorte. Siga o
+enunciado quanto à origem dos dados: se ele pede microdados oficiais, use dados reais.''
+\item ``Vou usar o modelo da Sociedade Brasileira de Computação (SBC) como modelo LaTeX do relatório.''
+\end{enumerate}
+
+\noindent\textbf{Desenvolvimento e verificação}
+\begin{enumerate}\setlength\itemsep{0pt}\small\setcounter{enumi}{3}
+\item ``Quais bases públicas do INEP têm dados por escola que permitam prever abandono? Que alvo binário faz
+sentido diante do tema escolhido?''
+\item ``Junte os indicadores do INEP de 2023 e 2024 por código da escola. O que fazer com `\texttt{-{}-}' e com
+escolas pequenas?''
+\item ``Explique o ganho de informação na raiz com os meus números: por que \texttt{abandono\_ant} ganha de
+\texttt{distorcao}?''
+\item ``Mostre um caso nos meus dados em que acrescentar exemplos muda a conclusão de uma regra.''
+\item ``Meu $R^2$ deu 0,32 e o gabarito diz 0,55--0,80. É erro no código ou limitação dos dados? Como
+verificar?''
+\item ``Por que o coeficiente de \texttt{pct\_integral} troca de sinal quando $\lambda$ aumenta?''
+\item ``Qual a diferença entre $P(A\mid E)$ e $P(E\mid A)$ neste problema, em linguagem de secretaria de
+educação?''
+\item ``Em que situação o MAP vence o MLE nos meus dados? Monte um experimento por município.''
+\item ``Explique o E-step e o M-step do \texttt{em.py} linha a linha. Por que a verossimilhança melhorou mas
+a acurácia não?''
+\item ``Como justificar cada aresta do DAG? Os dados contradizem alguma independência que ele supõe?''
+\item ``Me dê um exemplo de \emph{explaining away} nesta rede, com números.''
+\item ``Calcule à mão uma inferência Mamdani para uma escola e compare com o \texttt{scikit-fuzzy}.''
+\item ``Revise o trabalho: onde meus argumentos são mais fracos? Existe algo de absurdo que estou
+alegando?''
+\end{enumerate}
+
+\end{document}
